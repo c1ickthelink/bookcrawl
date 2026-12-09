@@ -212,6 +212,8 @@ tr:hover td{background:var(--surface2)}
 .inline-lvl{width:90px; text-align:center}
 .toast{position:fixed; left:50%; transform:translateX(-50%); bottom:18px; background:var(--ink); color:var(--bg); padding:10px 18px; border-radius:12px; font-weight:700; z-index:200; box-shadow:var(--shadow)}
 .banner{background:var(--violet-soft); color:var(--violet); border-radius:12px; padding:10px 14px; font-size:14px; font-weight:700}
+.offerbox{background:var(--violet-soft); color:var(--ink); border-radius:12px; padding:10px 14px; font-size:14px; line-height:1.45}
+.offerbox strong{color:var(--violet)}
 .footer-note{margin-top:26px; text-align:center; font-size:12.5px; color:var(--muted)}
 textarea.paste{width:100%; min-height:120px; font-size:14px}
 .settingrow{display:flex; align-items:center; gap:10px; padding:8px 0; border-bottom:1px solid var(--line); flex-wrap:wrap}
@@ -1019,6 +1021,15 @@ function makeLiveAPI(){
       const ext = (j && j.external) || {};
       return {google: ext.google === true, azure: ext.azure === true};
     },
+    /* the free-trial length and season-pass price for the front door, readable
+       before anyone signs in (migration-25). null if that migration hasn't run. */
+    async publicOffer(){
+      try{
+        const {data, error} = await withTimeout(sb.rpc("public_offer"), 8000);
+        if(error || !data) return null;
+        return data;
+      }catch(e){ return null; }
+    },
     /* hands the browser to Google/Microsoft; Supabase brings it back here signed in */
     async teacherOAuth(provider){
       const options = {redirectTo: location.origin + location.pathname, queryParams: {prompt: "select_account"}};
@@ -1475,6 +1486,7 @@ function makeDemoAPI(){
     async teacherSession(){ try{ return sessionStorage.getItem("bc_demo_teacher") ? {} : null; }catch(e){ return null; } },
     async teacherSignIn(){ try{ sessionStorage.setItem("bc_demo_teacher","1"); }catch(e){} },
     async oauthProviders(){ return {google: true, azure: true}; },
+    async publicOffer(){ return {trial_days: 7, price_label: "$35 / year"}; },
     async teacherOAuth(){ try{ sessionStorage.setItem("bc_demo_teacher","1"); }catch(e){} return {demo: true}; },
     async teacherSignUp(){ try{ sessionStorage.setItem("bc_demo_teacher","1"); }catch(e){} return {}; },
     async teacherSignOut(){ try{ sessionStorage.removeItem("bc_demo_teacher"); }catch(e){} },
@@ -1571,6 +1583,7 @@ let lootShowAll = false; // box ledger: include already-delivered boxes
 const BC_CONTACT = "contact@thebookcrawl.com"; // published contact email for the legal pages (empty = line omitted)
 let mailSent = ""; // email awaiting confirmation after signup
 let OAUTHP = null;  // which one-click sign-ins are live: {google, azure}; null = not asked yet
+let OFFER = null;   // front-door offer {trial_days, price_label}; null = not asked yet, false = unavailable
 let MFAG = null;    // last mfa_gate answer; null = two-step sign-in not offered (migration-20 not run)
 let MFAG_AT = 0;    // when that answer arrived (0 = ask again on the next load)
 let MFA = null;     // sign-in code step: {factors: null|[...], after: "reset"|undefined}
@@ -1747,8 +1760,35 @@ function topbar(extra){
     + (extra ? '<div class="tbtns">' + extra + '</div>' : '<div class="spacer"></div>') + '</div>';
 }
 
+/* ---- the offer on the front door (migration-25) ----
+   The kids' code screen names the trial length only; the price shows on the
+   grown-ups' sign-up form. Until the answer arrives (or if migration-25 hasn't
+   run) both fall back to wording with no numbers. */
+function offerDays(){ return OFFER && OFFER.trial_days > 0 ? Math.round(OFFER.trial_days) : 0; }
+function trialBtnText(){ const d = offerDays(); return d ? "Start a " + d + "-day free trial" : "Start a free trial"; }
+function offerBoxHTML(){
+  const d = offerDays();
+  const price = OFFER && OFFER.price_label ? String(OFFER.price_label) : "";
+  const head = d ? "Free for " + d + " day" + (d === 1 ? "" : "s") + ", no card needed."
+                 : "Every class or family crew starts with a free trial, no card needed.";
+  const after = d && price ? " After that, a season pass is " + esc(price) + " for each class or family crew."
+                           : " After that, a yearly season pass keeps it open.";
+  return "\ud83c\udf9f\ufe0f <strong>" + esc(head) + "</strong>" + after + " Skip it and the dungeon just freezes. Nothing is deleted.";
+}
+function offerLoad(){
+  if(OFFER !== null) return;
+  OFFER = false;
+  api.publicOffer().then(function(o){
+    if(!o || !(o.trial_days > 0)) return;
+    OFFER = o;
+    const b = document.getElementById("trialbtn"); if(b) b.textContent = trialBtnText();
+    const box = document.getElementById("offerbox"); if(box) box.innerHTML = offerBoxHTML();
+  }).catch(function(){});
+}
+
 /* ---- class code gate ---- */
 function vCode(){
+  offerLoad();
   return '<div class="gate">'
     + '<div class="brand display">BOOK CRAWL</div>'
     + '<div class="sub">type your class code to enter the dungeon</div>'
@@ -1758,7 +1798,7 @@ function vCode(){
     + '<div class="teachdoor">🗝️ Teacher or parent? '
     + '<button class="btn ghost small" data-a="tteacher">Sign in</button>'
     + '<span class="tdsep">·</span>'
-    + '<button class="btn ghost small" data-a="tteacher" data-m="up">Create your free class</button></div>'
+    + '<button class="btn ghost small" id="trialbtn" data-a="tteacher" data-m="up">' + esc(trialBtnText()) + '</button></div>'
     + '<div style="margin-top:10px"><button class="btn ghost small" data-a="tohelp">❓ How it works</button></div>'
     + '<div class="tiny" style="margin-top:14px"><button class="linkbtn" data-a="toabout">About</button><span class="tdsep">·</span><button class="linkbtn" data-a="toterms">Terms</button><span class="tdsep">·</span><button class="linkbtn" data-a="toprivacy">Privacy</button></div>'
     + '</div>';
@@ -2814,7 +2854,7 @@ function vHome(){
     + vaultHTML()
     + '<div class="card"><h2>My quest log</h2>'+rows+'</div>'
     + (myBoxes ? '<div class="card"><h2>My loot</h2><div class="row">'+myBoxes+'</div>'
-        + '<div class="tiny" style="margin-top:6px">Show your teacher to claim a prize · ✓ = claimed</div></div>' : "")
+        + '<div class="tiny" style="margin-top:6px">Show your ' + (fam() ? 'grown-up' : 'teacher') + ' to claim a prize · ✓ = claimed</div></div>' : "")
     + '</div>';
 }
 
@@ -3076,8 +3116,8 @@ async function openLoot(){
             ? '\u2726 +1 shine \u2014 <span class="chip rar-'+esc(GEAR[res.item.id][2])+' gearchip">'+esc(GEAR[res.item.id][0])+' \u2726\u00d7'+res.item.shine+'</span>'
             : 'NEW GEAR \u2014 <span class="chip rar-'+esc(GEAR[res.item.id][2])+' gearchip">'+esc(GEAR[res.item.id][0])+'</span>')
           + '</div>' : '')
-      + (prizes ? '<div class="hint">Prize ideas: ' + esc(String(prizes).split("·")[0].trim()) + ' &amp; more — show your teacher!</div>'
-                : '<div class="hint">Show your teacher to claim your prize!</div>')
+      + (prizes ? '<div class="hint">Prize ideas: ' + esc(String(prizes).split("·")[0].trim()) + ' &amp; more — show your ' + (fam() ? 'grown-up' : 'teacher') + '!</div>'
+                : '<div class="hint">Show your ' + (fam() ? 'grown-up' : 'teacher') + ' to claim your prize!</div>')
       + '</div><div style="margin-top:16px"><button class="btn gold" data-a="closeloot">Awesome!</button></div>';
   }, reduce ? 150 : fx.ms);
 }
@@ -3112,7 +3152,9 @@ function vTeacherAuth(){
     return '<div id="oauthbox" class="oauthbox">' + oauthHTML() + '</div>';
   })();
   if(authMode === "up"){
-    inner = oauth + '<div><div class="fieldlbl">Email</div><input id="t_email" type="email" autocomplete="username"></div>'
+    offerLoad();
+    inner = '<div id="offerbox" class="offerbox">' + offerBoxHTML() + '</div>'
+      + oauth + '<div><div class="fieldlbl">Email</div><input id="t_email" type="email" autocomplete="username"></div>'
       + '<div><div class="fieldlbl">Password (12+ \u2014 a passphrase works great)</div><input id="t_pass" type="password" autocomplete="new-password"></div>'
       + '<div><div class="fieldlbl">Type it again</div><input id="t_pass2" type="password" autocomplete="new-password"></div>'
       + '<button class="btn primary big" data-a="tsignup">Create your account</button>'
@@ -3551,7 +3593,8 @@ function tQueue(nlq, pq){
       + '<div class="tiny">'+(b.pages||"?")+' pages · waiting: '+esc(waiting.join(", ")||"—")+'</div></div>'
       + '<a class="btn small ghost" target="_blank" rel="noopener" data-a="copytitle" data-t="'+esc(b.title)+'" href="https://www.google.com/search?q='+encodeURIComponent(b.title+' book lexile level')+'">\ud83d\udd0e Look it up</a>'
       + '<a class="btn small ghost" target="_blank" rel="noopener" data-a="copytitle" data-t="'+esc(b.title)+'" href="https://hub.lexile.com/find-a-book/">Lexile site</a>'
-      + '<input class="inline-lvl" type="number" inputmode="numeric" placeholder="level" id="lvl_'+b.id+'">'
+      + '<button class="btn small ghost" data-a="nolex" data-id="'+b.id+'" id="nolexbtn_'+b.id+'">No Lexile?</button>'
+      + '<input class="inline-lvl" type="number" inputmode="numeric" placeholder="level" id="lvl_'+b.id+'" aria-label="Level for '+esc(b.title)+'">'
       + '<label class="tiny" style="display:inline-flex;align-items:center;gap:4px;margin:0 6px">🎨<input type="checkbox" id="gn_'+b.id+'" style="width:18px;height:18px" title="graphic novel / picture-heavy"></label>'
       + '<button class="btn small primary" data-a="savelevel" data-id="'+b.id+'">Save</button></div>';
   }).join("");
@@ -3579,7 +3622,7 @@ function tQueue(nlq, pq){
   }).join("");
   return '<div class="stack">'
     + '<div class="card"><h2>Books that need a level ('+nlq.length+')</h2>'
-    + '<div class="tiny" style="margin-bottom:8px">Look it up once (Lexile “Find a Book”, or the level printed in the book) — every future reader scores automatically.</div>'
+    + '<div class="tiny" style="margin-bottom:8px">Look it up once (Lexile “Find a Book”, or the level printed in the book) — every future reader scores automatically. If a book never got a Lexile, the No Lexile? button estimates one.</div>'
     + (lvl || '<div class="tiny">Nothing waiting. 🎉</div>') + '</div>'
     + '<div class="card"><h2>Reads to verify ('+pq.length+')</h2>'
     + '<div class="tiny" style="margin-bottom:8px">'
@@ -3685,6 +3728,172 @@ function lexOverlay(kind){
     + '<div class="row" style="justify-content:flex-end;margin-bottom:-6px"><button class="btn small ghost" data-a="closelexov">✕ close</button></div>'
     + inner + '</div>';
   document.body.appendChild(ov);
+}
+/* ---- "No Lexile?" (Dec 2026): an estimate for a book that never got a
+   Lexile. It converts another level the grown-up can find (AR/ATOS, Guided
+   Reading, DRA, or the grade or ages printed on the book) onto the same
+   scale as the student chart above; with nothing printed, the kind of book
+   plus its page count gives a typical range. A precise input gives a narrow
+   range (about ±50L); a coarse one (grade, ages, kind of book) gives the
+   whole band. It always fills in the LOW end, so a high guess can't hand out
+   stretch points a reader didn't earn. Pure arithmetic: no network, no AI. */
+function lexInterp(anchors, x){
+  if(x <= anchors[0][0]) return anchors[0][1];
+  for(let i = 1; i < anchors.length; i++){
+    if(x <= anchors[i][0]){
+      const x0 = anchors[i-1][0], y0 = anchors[i-1][1], x1 = anchors[i][0], y1 = anchors[i][1];
+      return y0 + (y1 - y0) * (x - x0) / (x1 - x0);
+    }
+  }
+  return anchors[anchors.length-1][1];
+}
+/* grade.month → Lexile, through the middle of each grade's band on the chart */
+const NOLEX_AR = [[0.1,25],[0.5,50],[1.5,200],[2.5,400],[3.5,600],[4.5,750],[5.5,850],[6.5,975],[8,1075],[10,1175],[12,1275]];
+/* one step per letter, inside each grade's band on the chart */
+const NOLEX_GRL = {A:25,B:75,C:125,D:150,E:175,F:200,G:225,H:250,I:275,J:325,K:375,L:425,M:475,
+  N:525,O:600,P:675,Q:700,R:750,S:800,T:825,U:875,V:925,W:950,X:975,Y:1000,Z:1025};
+const NOLEX_DRA = [[0,25],[1,50],[2,75],[3,100],[4,125],[6,150],[8,175],[10,200],[12,225],[14,250],[16,275],
+  [18,325],[20,375],[24,425],[28,475],[30,525],[34,600],[38,675],[40,750],[50,875],[60,975],[70,1025],[80,1075]];
+/* grade bands: K–6 are the student chart's; 7–12 are rougher */
+const NOLEX_GRADE = [[10,100],[100,300],[300,500],[500,700],[650,850],[750,950],[900,1050],
+  [950,1150],[1000,1200],[1050,1250],[1100,1300],[1150,1350],[1200,1400]];
+/* kind of book → typical range, nudged by length: [minPages, maxPages, lo, hi] */
+const NOLEX_TYPES = {
+  early:   {label:"Early reader (leveled readers, Elephant & Piggie style)", short:"an early reader", bands:[[0,39,150,300],[40,1e9,300,450]]},
+  picture: {label:"Picture book a kid reads on their own", short:"a picture book", bands:[[0,1e9,400,600]]},
+  chapter: {label:"Early chapter book (short chapters, pictures on most pages)", short:"an early chapter book", bands:[[0,99,400,600],[100,1e9,500,700]]},
+  gn:      {label:"Graphic novel or comic", short:"a graphic novel", bands:[[0,1e9,250,500]], gn:true},
+  mg:      {label:"Middle-grade novel", short:"a middle-grade novel", bands:[[0,149,600,750],[150,300,650,850],[301,1e9,750,950]]},
+  ya:      {label:"Young adult novel", short:"a young adult novel", bands:[[0,1e9,700,900]]}
+};
+function lexEstimate(kind, raw, pages){
+  const s = String(raw == null ? "" : raw).trim();
+  const clamp = function(n){ return Math.max(10, Math.min(2000, Math.round(n))); };
+  const near = function(pt, basis){ pt = Math.round(pt / 10) * 10; return {lo: clamp(pt - 50), hi: clamp(pt + 50), fill: clamp(pt - 50), basis: basis}; };
+  const band = function(lo, hi, basis){ return {lo: clamp(lo), hi: clamp(hi), fill: clamp(lo), basis: basis}; };
+  if(kind === "ar"){
+    const m = s.match(/\d+(?:\.\d+)?/), v = m ? parseFloat(m[0]) : NaN;
+    if(!(v >= 0.1 && v <= 15)) return {err: "AR / ATOS book levels look like 4.5 (grade 4, month 5)."};
+    return near(lexInterp(NOLEX_AR, v), "AR / ATOS " + v);
+  }
+  if(kind === "grl"){
+    const m = s.toUpperCase().match(/(?:^|[^A-Z])([A-Z])\+?$/);
+    if(!m || !NOLEX_GRL[m[1]]) return {err: "Guided Reading levels are a single letter, A to Z."};
+    return near(NOLEX_GRL[m[1]], "Guided Reading " + m[1]);
+  }
+  if(kind === "dra"){
+    const t = s.toUpperCase().replace(/^DRA2?\s*:?\s*/, "").trim();
+    const v = t === "A" ? 0 : (/^\d+$/.test(t) ? parseInt(t, 10) : NaN);
+    if(!(v >= 0 && v <= 80)) return {err: "DRA levels run A, 1, 2, 3 and up to 80."};
+    return near(lexInterp(NOLEX_DRA, v), "DRA " + (v === 0 ? "A" : v));
+  }
+  if(kind === "grade" || kind === "ages"){
+    const t = s.toUpperCase();
+    const nums = (t.match(/\d+/g) || []).map(Number);
+    let g;
+    if(kind === "grade"){
+      g = /(^|[^A-Z])(K|KG|KINDERGARTEN|PRE-?K)([^A-Z]|$)/.test(t) ? 0 : (nums.length ? Math.min.apply(null, nums) : NaN);
+      if(!(g >= 0 && g <= 12)) return {err: "Type the grade printed on the book, like 3 or 3–5 (K for kindergarten)."};
+      const b = NOLEX_GRADE[g];
+      return band(b[0], b[1], "grade " + (g === 0 ? "K" : g) + (nums.length > 1 || (g === 0 && nums.length) ? ", the lowest grade listed" : ""));
+    }
+    const ages = nums.filter(function(n){ return n >= 2 && n <= 18; });
+    if(!ages.length) return {err: "Type the ages printed on the book, like 8–12."};
+    const a = Math.min.apply(null, ages);
+    g = Math.max(0, Math.min(12, a - 5));
+    const b = NOLEX_GRADE[g];
+    const span = ages.length > 1 ? Math.min.apply(null, ages) + "–" + Math.max.apply(null, ages) : a + (/\+|UP/.test(t) ? " and up" : "");
+    return band(b[0], b[1], "ages " + span + (ages.length > 1 ? ", from the youngest age" : "") + " (about " + (g === 0 ? "kindergarten" : "grade " + g) + ")");
+  }
+  if(kind === "type"){
+    const T = NOLEX_TYPES[s];
+    if(!T) return {err: "Pick the kind of book."};
+    const p = Number(pages) > 0 ? Number(pages) : null;
+    let lo, hi;
+    if(p == null){
+      lo = Math.min.apply(null, T.bands.map(function(b){ return b[2]; }));
+      hi = Math.max.apply(null, T.bands.map(function(b){ return b[3]; }));
+    } else {
+      const b = T.bands.find(function(b){ return p >= b[0] && p <= b[1]; }) || T.bands[T.bands.length - 1];
+      lo = b[2]; hi = b[3];
+    }
+    return Object.assign(band(lo, hi, T.short + (p ? " of " + p + " pages" : "")), {gn: !!T.gn});
+  }
+  return {err: "Pick a kind of level."};
+}
+const NOLEX_PH = {ar:"4.5", grl:"O", dra:"30", grade:"3–5", ages:"8–12"};
+function nolexOverlay(id){
+  if(document.getElementById("nolexov")) return;
+  const b = TD && TD.books && TD.books.find(function(x){ return x.id === id; });
+  if(!b) return;
+  const ov = document.createElement("div");
+  ov.className = "overlay"; ov.id = "nolexov"; ov.dataset.book = id;
+  ov.setAttribute("role", "dialog"); ov.setAttribute("aria-modal", "true"); ov.setAttribute("aria-labelledby", "nolex_h");
+  ov.innerHTML = '<div class="card lexcard">'
+    + '<div class="row" style="justify-content:flex-end;margin-bottom:-6px"><button class="btn small ghost" data-a="closenolex">✕ close</button></div>'
+    + '<h2 id="nolex_h">No Lexile for “' + esc(b.title) + '”?</h2>'
+    + '<div class="tiny" style="margin:6px 0 10px;line-height:1.55">Plenty of books never got one. Use another level if you can find one, or estimate from the book itself. '
+    + 'Book Crawl fills in the <strong>low end</strong> of the estimate, so a high guess never hands out stretch points nobody earned. You can type over it before you save.</div>'
+    + '<div class="fieldlbl" style="margin-top:0">1 · Another level you can find</div>'
+    + '<div class="row">'
+    + '<select id="nl_kind" aria-label="Kind of level">'
+    + '<option value="ar">AR / ATOS book level</option>'
+    + '<option value="grl">Guided Reading letter (F&amp;P)</option>'
+    + '<option value="dra">DRA level</option>'
+    + '<option value="grade">Grade printed on the book</option>'
+    + '<option value="ages">Ages printed on the book</option>'
+    + '</select>'
+    + '<input id="nl_val" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="' + NOLEX_PH.ar + '" aria-label="The level, as printed" style="width:120px">'
+    + '</div>'
+    + '<div class="tiny" style="margin-top:6px;line-height:1.55"><a target="_blank" rel="noopener" data-a="copytitle" data-t="' + esc(b.title) + '" href="https://www.arbookfind.com/">AR BookFinder ↗</a> lists levels for many books that have no Lexile. '
+    + 'Or <a target="_blank" rel="noopener" href="https://www.google.com/search?q=' + encodeURIComponent(b.title + ' book guided reading level') + '">search for its guided reading level ↗</a>.</div>'
+    + '<div class="fieldlbl">2 · Nothing printed? What kind of book is it?</div>'
+    + '<select id="nl_type" aria-label="Kind of book"><option value="">pick one…</option>'
+    + Object.keys(NOLEX_TYPES).map(function(k){ return '<option value="' + k + '">' + esc(NOLEX_TYPES[k].label) + '</option>'; }).join("")
+    + '</select>'
+    + '<div class="tiny" style="margin-top:4px">From the reading log: ' + (b.pages ? b.pages + ' pages' : 'page count unknown') + '. Length nudges the estimate within the usual range for that kind of book.</div>'
+    + '<div id="nl_out" class="offerbox" style="margin-top:12px" role="status" aria-live="polite">Type a level or pick a kind of book.</div>'
+    + '<div class="row" style="margin-top:10px"><button class="btn primary" data-a="nolexuse" disabled>Use it</button>'
+    + '<button class="btn ghost" data-a="closenolex">Cancel</button></div>'
+    + '<div class="tiny" style="margin-top:8px">These are rough conversions, not official Lexile measures. If you fill in both, the level from step 1 wins.</div>'
+    + '</div>';
+  document.body.appendChild(ov);
+  ov.addEventListener("input", nolexUpdate);
+  ov.addEventListener("change", nolexUpdate);
+  ov.addEventListener("keydown", function(e){
+    if(e.key === "Escape"){ e.preventDefault(); e.stopPropagation(); closeNolex(); }
+    else if(e.key === "Enter" && e.target && e.target.id === "nl_val"){ e.preventDefault(); $('#nolexov [data-a="nolexuse"]')?.click(); }
+  });
+  try{ $("#nl_kind").focus(); }catch(e){}
+}
+function nolexRead(){
+  const ov = document.getElementById("nolexov");
+  if(!ov) return null;
+  const b = TD && TD.books && TD.books.find(function(x){ return x.id === ov.dataset.book; });
+  const val = ($("#nl_val")?.value || "").trim(), type = $("#nl_type")?.value || "";
+  if(val) return lexEstimate($("#nl_kind").value, val, b && b.pages);
+  if(type) return lexEstimate("type", type, b && b.pages);
+  return null;
+}
+function nolexUpdate(){
+  const out = $("#nl_out"), use = $('#nolexov [data-a="nolexuse"]'), inp = $("#nl_val");
+  if(!out || !use) return;
+  if(inp) inp.placeholder = NOLEX_PH[$("#nl_kind").value] || "";
+  const e = nolexRead();
+  if(!e || e.err){
+    out.textContent = e ? e.err : "Type a level or pick a kind of book.";
+    use.disabled = true; use.textContent = "Use it"; return;
+  }
+  out.innerHTML = 'About <strong>' + (e.lo <= 10 ? 'BR' : e.lo) + '–' + e.hi + 'L</strong> for ' + esc(e.basis) + '. '
+    + 'Fills in <strong>' + e.fill + 'L</strong>, the low end' + (e.gn ? ', and ticks 🎨 so length counts like a graphic novel' : '') + '.';
+  use.disabled = false; use.textContent = "Use " + e.fill + "L";
+}
+function closeNolex(){
+  const ov = document.getElementById("nolexov");
+  if(!ov) return;
+  const id = ov.dataset.book;
+  ov.remove();
+  try{ document.getElementById("nolexbtn_" + id)?.focus(); }catch(e){}
 }
 function keysheetHTML(){
   const rs = window.__keysheet;
@@ -5063,6 +5272,21 @@ document.addEventListener("click", async (ev)=>{
     case "dismisskey": window.__keysheet = null; render(); break;
     case "keypopok": document.getElementById("keypop")?.remove(); break;
     case "lexfind": lexOverlay("find"); break;
+    case "nolex": nolexOverlay(id); break;
+    case "closenolex": closeNolex(); break;
+    case "nolexuse": {
+      const ov = document.getElementById("nolexov");
+      if(!ov) break;
+      const bid = ov.dataset.book, e = nolexRead();
+      if(!e || e.err) break;
+      const inp = document.getElementById("lvl_" + bid);
+      if(inp) inp.value = String(e.fill);
+      if(e.gn){ const g = document.getElementById("gn_" + bid); if(g) g.checked = true; }
+      ov.remove();
+      if(inp) inp.focus();
+      toast("Filled in " + e.fill + "L. Press Save to keep it.");
+      break;
+    }
     case "lexconvert": lexOverlay("convert"); break;
     case "closelexov": document.getElementById("lexov")?.remove(); break;
     case "keypopprint": document.getElementById("keypop")?.remove(); /* falls through to printkey */

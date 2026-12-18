@@ -964,6 +964,43 @@ function makeLiveAPI(){
     try{ await withTimeout(sb.auth.signOut({scope:"local"}), 4000); }catch(e){}
     _purgeSession();
   }
+  /* Supabase answers any one request with at most 1,000 rows (the project's
+     "Max rows" setting) and says nothing when it stops early. Once a class
+     passed 1,000 books or reads, the dashboard silently got an arbitrary
+     1,000: books vanished from the Queue, totals came up short, and the
+     scanner's "already in your library" check missed books (Dec 2026).
+     So every list loads in pages: sorted by its key, each page picking up
+     after the last key seen (keyset paging, so a row added mid-load can't
+     shift the others), until the server's own count says all rows are in.
+     One request for any list under 1,000 rows, same as before. */
+  const PAGE_ROWS = 1000;
+  async function _selectAll(table, scope, key){
+    key = key || "id";
+    let rows = [], total = null, last = null;
+    for(let page = 0; page < 1000; page++){
+      let qq = sb.from(table).select("*", page === 0 ? {count: "exact"} : {});
+      if(scope) qq = scope(qq);
+      if(last !== null) qq = qq.gt(key, last);
+      const {data, error, count} = await qq.order(key, {ascending: true}).limit(PAGE_ROWS);
+      if(error) return {data: null, error};
+      if(page === 0 && Number.isFinite(count)) total = count;
+      if(!data || !data.length) break;
+      const next = data[data.length - 1][key];
+      if(next !== undefined && next !== null && next === last) break; /* the same page again: stop, never loop */
+      rows = rows.concat(data);
+      if(next === undefined || next === null) break; /* no key to page by: keep what came */
+      last = next;
+      /* done when the count is met; with no count, a short page means the end */
+      if(total !== null ? rows.length >= total : data.length < PAGE_ROWS) break;
+    }
+    return {data: rows, error: null};
+  }
+  /* oldest first (created_at, else on_date, then id): the order these lists
+     arrived in before paging, so the Queue and other unsorted lists stay put */
+  const _chrono = (rows) => rows.sort((a, b) => {
+    const x = a.created_at || a.on_date || "", y = b.created_at || b.on_date || "";
+    return x < y ? -1 : x > y ? 1 : (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0);
+  });
   try{
     sb.auth.onAuthStateChange((event)=>{
       if(event === "PASSWORD_RECOVERY"){
@@ -1086,12 +1123,12 @@ function makeLiveAPI(){
     /* platform mode: list this teacher's classes (RLS scopes automatically).
        Returns null on a pre-platform database — the caller falls back. */
     async fetchClasses(){
-      const {data, error} = await sb.from("classes").select("*").order("created_at");
+      const {data, error} = await _selectAll("classes");
       if(error){
         if(_authErr(error)){ const err = new Error(error.message); err.auth = true; throw err; }
         return null; /* table doesn't exist yet — legacy single-class mode */
       }
-      return data;
+      return _chrono(data); /* by created_at, as before */
     },
     async fetchConfig(){
       try{
@@ -1112,12 +1149,11 @@ function makeLiveAPI(){
     },
     async fetchAll(classId){
       const P = !!classId; /* platform mode: scope everything to one class */
+      const inClass = (qq) => qq.eq("class_id", classId);
       const q = async (t, filter) => {
-        let qq = sb.from(t).select("*");
-        if(P && filter !== false) qq = qq.eq("class_id", classId);
-        const {data, error} = await qq;
+        const {data, error} = await _selectAll(t, (P && filter !== false) ? inClass : null);
         if(error){ const err = new Error(t+": "+error.message); err.auth = _authErr(error); throw err; }
-        return data;
+        return _chrono(data);
       };
       let settingsRows;
       if(P){
@@ -1135,10 +1171,10 @@ function makeLiveAPI(){
       let questState = null, questAwards = [], customQuests = [];
       try{
         if(P){
-          const {data: cq, error: cqe} = await sb.from("class_quests").select("*").eq("class_id", classId);
+          const {data: cq, error: cqe} = await _selectAll("class_quests", inClass, "quest_id");
           if(cqe) throw new Error(cqe.message);
           questState = cq.map(r=>({id: r.quest_id, active: r.active, param: r.param}));
-          try{ const {data: cu} = await sb.from("custom_quests").select("*").eq("class_id", classId); customQuests = cu || []; }catch(e2){}
+          try{ const {data: cu} = await _selectAll("custom_quests", inClass); customQuests = cu ? _chrono(cu) : []; }catch(e2){}
           questAwards = await q("quest_awards");
         } else {
           questState = await q("quest_state", false);
